@@ -6,6 +6,7 @@
 #include "gyro.h"
 #include "stick_zone.h"
 #include "pad.h"
+#include "k2vr.h"
 #include "pad_map.h"
 #include "sysutil.h"
 #define WIN32_LEAN_AND_MEAN
@@ -102,7 +103,7 @@ static bool port_read2(int port, PadState& p) {
     int u = xinput_at(port - n); const bool r = u >= 0 && xinput_read(u, p); if (r) zones(p); if (r && doing(p)) last_kind = xinput_kind(u); return r;
 }
 bool pad_host_state(PadState& p) { // every controller now, for a menu of the port while the game stands still
-    p = {}; if (getenv("KZ_PAD") || getenv("KZ_PAD_LIVE")) { script_read(p); live_read(p); zones(p); if (!getenv("KZ_PAD_REAL")) return true; }
+    p = {}; k2vr::pad(p); if (getenv("KZ_PAD") || getenv("KZ_PAD_LIVE")) { script_read(p); live_read(p); zones(p); if (!getenv("KZ_PAD_REAL")) return true; }
     // Buttons of all controllers together; of each stick axis, the one pushed furthest from the middle (the direct controller turning in kbm.cpp reads the right stick here)
     auto outer = [](u8 a, u8 b) { return std::abs(b - 128) > std::abs(a - 128) ? b : a; };
     for (int i = 0; i < 4; i++) { PadState q; if (port_read2(i, q)) { p.d1 |= q.d1; p.d2 |= q.d2; p.lx = outer(p.lx, q.lx); p.ly = outer(p.ly, q.ly); p.rx = outer(p.rx, q.rx); p.ry = outer(p.ry, q.ry); p.l2 = std::max(p.l2, q.l2); p.r2 = std::max(p.r2, q.r2); } } return true;
@@ -111,6 +112,14 @@ void movie_filter_pad(PadState& p); // movie_pause.cpp
 static bool scripted() { static const bool s = (getenv("KZ_PAD") || getenv("KZ_PAD_LIVE")) && !getenv("KZ_PAD_REAL"); return s; }
 static bool port_read(int port, PadState& p) {
     if (scripted()) { if (port) return false; script_read(p); live_read(p); zones(p); } else { bool r = port_read2(port, p); if (port) return r; script_read(p); }
+    if(!port && getenv("K2VR")){
+        k2vr::pad(p);
+        static std::atomic<bool> both{false};
+        bool chord=(p.d1&6)==6;
+        if(chord&&!both.exchange(true))k2vr::center();
+        if(!chord)both=false;
+        if(chord)p.d1&=~6;
+    }
     auto off = [](u8 v) { return v < 80 || v > 176; }; if (p.d1 || p.d2 || off(p.lx) || off(p.ly) || off(p.rx) || off(p.ry)) kbm_pad_used(); if (!port) pad_capture(p); /* a row of CONTROLLER waits for a button: the menu does not see it */ kbm_menu_pad(p); if (!port) movie_filter_pad(p);
     if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat && !port) { static bool was; const bool on = p.rx > 140 || p.rx < 116; if (on && !was) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat input %lld", q.QuadPart); } was = on; }
     return true;

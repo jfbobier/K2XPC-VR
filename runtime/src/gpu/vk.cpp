@@ -28,6 +28,7 @@
 #include "sdl_start.h"
 #include <SDL3/SDL_vulkan.h>
 #endif
+#include "../k2vr.inl"
 bool pace_on(); u64 pace_due(u64 world, u64 ready); void pace_note(u32 what, u64 value, u64 at = 0), pace_shown(u64 back, u64 held, u32 later); u32 pace_later(); // pacing.cpp
 namespace rsx {
 Device vk; std::atomic<u32> vk_errors{ 0 }; Batch* cur; Buffer ring, vmem; VkDeviceSize vmem_ring_base;
@@ -381,7 +382,7 @@ static void swap_create() {
     ci.imageExtent = { swap_w, swap_h }; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (screen_shot() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0); ci.preTransform = c.currentTransform; ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.clipped = VK_TRUE; ci.oldSwapchain = swap;
     // The engine paces itself on its own vertical blank, so the display must never hold the recorder back: newest image wins, without tearing. UNCAPPED shows each image at once
     // (it may tear): with MAILBOX NVIDIA's driver held a window to the monitor's refresh (144 of some 210 frames a second).
-    auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = port_settings().fps == -1;
+    auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = k2vr::enabled || port_settings().fps == -1;
     ci.presentMode = present_free && has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR : has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
     in_turn = ci.presentMode == VK_PRESENT_MODE_FIFO_KHR; if (pace_on() && !in_turn) ci.minImageCount = c.maxImageCount ? std::min(std::max(4u, ci.minImageCount), c.maxImageCount) : std::max(4u, ci.minImageCount); /* one waits for its time (pacing.cpp) */ { static int told = -1; if (told != (int)ci.presentMode) { told = (int)ci.presentMode; kz_log("display: %s", told == 0 ? "each frame is shown at once (UNCAPPED)" : told == 1 ? "the newest frame is shown at each refresh" : "frames wait for the refresh"); } }
 #ifdef _WIN32
@@ -531,10 +532,11 @@ static void record(Batch& b) {
         m.dstAccessMask = VK_ACCESS_SHADER_READ_BIT; vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
     }
     VKC(vkEndCommandBuffer(cb)); cb = b.cb; VKC(vkBeginCommandBuffer(cb, &bi)); record_draws(cb, b);
+    const bool xrCopy=k2vr::copyScene(cb,b.present);
     VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; VkCommandBuffer cbs[2] = { b.pre_cb, b.cb }; si.commandBufferCount = 2; si.pCommandBuffers = cbs; u32 image = ~0u; VkSemaphore acquire = VK_NULL_HANDLE;
     if (b.present.src && surface) {
         if (pace_on() && free_empty()) if (const int r = show_result.exchange(0)) { if (r == VK_ERROR_SURFACE_LOST_KHR) surface_again(); else swap_again = true; } // what the shower met
-        static u32 shown; u32 want = win_size; if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
+        static u32 shown; u32 want = win_size; if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (k2vr::enabled || port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
         if (swap_w && swap_h) {
             VkResult r = next_image(1000000000, &acquire, &image);
             if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { shown = ~0u; image = ~0u; } else if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); image = ~0u; } else if (r == VK_TIMEOUT || r == VK_NOT_READY) image = ~0u; else if (r < 0) VKC(r);
@@ -580,7 +582,7 @@ static void record(Batch& b) {
     if (image != ~0u) { si.waitSemaphoreCount = si.signalSemaphoreCount = 1; si.pWaitSemaphores = &acquire; si.pWaitDstStageMask = &at; si.pSignalSemaphores = &sem_render[image]; }
     VKC(vkResetFences(vk.dev, 1, &b.fence)); u64 sent = 0; static u64 sent_before; const u32 later = image != ~0u && pace_on() ? pace_later() : 0; const bool here = later && sent_before > 600000; // where a limit from outside waits: in the submit, or later on
     if (here) for (const u64 to = gcm_time_ns() + later; gcm_time_ns() < to;) YieldProcessor();
-    { std::lock_guard g(queue_lock); const u64 t0 = gcm_time_ns(); if (image != ~0u) test_limit('s'); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); sent = gcm_time_ns() - t0; if (image != ~0u) sent_before = sent + (here ? later : 0); } if (screen_shot()) shot_write(b.present);
+    { std::lock_guard g(queue_lock); const u64 t0 = gcm_time_ns(); if (image != ~0u) test_limit('s'); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); if(xrCopy) k2vr::publish(b.present); sent = gcm_time_ns() - t0; if (image != ~0u) sent_before = sent + (here ? later : 0); } if (screen_shot()) shot_write(b.present);
     if (static const bool log = getenv("KZ_PRESENT_LOG") != nullptr; log && image != ~0u) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("present %lld", q.QuadPart); } // pacing measurements
     if (image != ~0u && !pace_on()) show(image, b.present.world, false); else if (image != ~0u) { b.shown = false; { std::lock_guard g(show_lock); to_show.push_back({ image, b.present.world, &b, sent, later, here }); } show_cv.notify_all(); }
 }
@@ -610,6 +612,7 @@ void vk_init(const InitOptions& o) {
         layers.push_back("VK_LAYER_KHRONOS_validation"); ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
     VkApplicationInfo ai{ VK_STRUCTURE_TYPE_APPLICATION_INFO }; ai.apiVersion = VK_API_VERSION_1_1; ai.pApplicationName = "kz2";
+    if(o.window && k2vr::opt("K2VR",0) && !k2vr::initialize(ext,ai.apiVersion)) kz_log("K2VR: XR unavailable, desktop only");
     VkInstanceCreateInfo ii{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO }; ii.pApplicationInfo = &ai; ii.enabledExtensionCount = (u32)ext.size(); ii.ppEnabledExtensionNames = ext.data(); ii.enabledLayerCount = (u32)layers.size(); ii.ppEnabledLayerNames = layers.data();
     VkValidationFeatureEnableEXT on[] = { VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT }; VkValidationFeaturesEXT vf{ VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT }; vf.enabledValidationFeatureCount = 1; vf.pEnabledValidationFeatures = on; if (o.validate) ii.pNext = &vf;
     VKC(vkCreateInstance(&ii, nullptr, &vk.inst));
@@ -618,9 +621,11 @@ void vk_init(const InitOptions& o) {
         VKC(((PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vk.inst, "vkCreateDebugUtilsMessengerEXT"))(vk.inst, &m, nullptr, &messenger));
     }
     if (o.window) surface_make();
+    k2vr::choose();
 
     vkEnumeratePhysicalDevices(vk.inst, &n, nullptr); std::vector<VkPhysicalDevice> pd(n); vkEnumeratePhysicalDevices(vk.inst, &n, pd.data()); int best = -1;
     for (auto p : pd) {
+        if(k2vr::target && p!=k2vr::target)continue;
         VkPhysicalDeviceProperties q; vkGetPhysicalDeviceProperties(p, &q); if (q.apiVersion < VK_API_VERSION_1_1) continue;
         u32 m = 0; vkGetPhysicalDeviceQueueFamilyProperties(p, &m, nullptr); std::vector<VkQueueFamilyProperties> f(m); vkGetPhysicalDeviceQueueFamilyProperties(p, &m, f.data());
         for (u32 i = 0; i < m; i++) { VkBool32 can = VK_TRUE; if (surface) vkGetPhysicalDeviceSurfaceSupportKHR(p, i, surface, &can); int score = q.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1; if (can && f[i].queueFlags & VK_QUEUE_GRAPHICS_BIT && score > best) { best = score; vk.phys = p; vk.family = i; vk.props = q; } }
@@ -653,7 +658,10 @@ void vk_init(const InitOptions& o) {
         if (by.driverID == VK_DRIVER_ID_MESA_RADV) { f2.pNext = &f16; vkGetPhysicalDeviceFeatures2(vk.phys, &f2); vk.real_half = f16.shaderFloat16; f16.shaderInt8 = VK_FALSE; f16.pNext = nullptr; vk.depth_direct = true; } }
     // D32S8 as well with Mesa's driver (on a Steam Deck the copies took 2.2 of 20 ms). AMD's own driver keeps the copy: it has read this depth wrongly on several cards (depth_test.cpp).
     vk.depth_direct |= d24; if (const char* e = getenv("KZ_MS_DEPTH")) vk.depth_direct = *e != '0';
+    if(k2vr::enabled && !k2vr::extensions(ext,1)) k2vr::enabled=false;
     VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO }; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = (u32)ext.size(); di.ppEnabledExtensionNames = ext.data(); di.pEnabledFeatures = &f; void* chain = nullptr; if (vk.real_half) chain = &f16; if (vk.eds) { ed.pNext = chain; chain = &ed; } if (vk.conditional) { cr.pNext = chain; chain = &cr; } di.pNext = chain;
+    VkPhysicalDeviceTimelineSemaphoreFeatures timelineFeature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,chain,VK_TRUE};
+    if(k2vr::timeline)di.pNext=&timelineFeature;
     VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev));
 #ifndef _WIN32
     if (clocks) calibrate = (PFN_vkGetCalibratedTimestampsEXT)vkGetDeviceProcAddr(vk.dev, "vkGetCalibratedTimestampsEXT");
@@ -687,10 +695,11 @@ void vk_init(const InitOptions& o) {
     VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 }, { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 } }; VkDescriptorPoolCreateInfo dp{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO }; dp.maxSets = 1; dp.poolSizeCount = 2; dp.pPoolSizes = ps; VkDescriptorPool pool; VKC(vkCreateDescriptorPool(vk.dev, &dp, nullptr, &pool));
     VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO }; da.descriptorPool = pool; da.descriptorSetCount = 1; da.pSetLayouts = &set_state; VKC(vkAllocateDescriptorSets(vk.dev, &da, &state_set));
     VkDescriptorBufferInfo bi[3] = { { vmem.b, 0, MIRROR_SIZE + VRING_SIZE }, { ring.b, 0, 16384 }, { ring.b, 0, 16384 } }; VkWriteDescriptorSet w[3]; for (u32 i = 0; i < 3; i++) { w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[i].dstSet = state_set; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i]; } vkUpdateDescriptorSets(vk.dev, 3, w, 0, nullptr);
+    if(k2vr::enabled && !k2vr::start(queue_lock))kz_log("K2VR: session unavailable, desktop only");
     quit = false; recorder = std::thread(recorder_main); batch_open();
 }
 void vk_shutdown() {
-    batch_wait(cur->id); { std::lock_guard g(work_mutex); quit = true; } work_cv.notify_all(); recorder.join(); show_all(); if (shower.joinable()) { { std::lock_guard g(show_lock); show_quit = true; } show_cv.notify_all(); shower.join(); } vkDeviceWaitIdle(vk.dev);
+    batch_wait(cur->id); { std::lock_guard g(work_mutex); quit = true; } work_cv.notify_all(); recorder.join(); show_all(); if (shower.joinable()) { { std::lock_guard g(show_lock); show_quit = true; } show_cv.notify_all(); shower.join(); } k2vr::stop(); vkDeviceWaitIdle(vk.dev);
 }
 }
 void display_mode_changed() { rsx::display_mode_post(); } void picture_shape_changed() { rsx::picture_shape_post(); }

@@ -3,6 +3,7 @@
 // methods act here. Everything else goes to rsx_method(), which is where the Vulkan renderer attaches.
 #include "hle.h"
 #include "gcm.h"
+#include "k2vr.h"
 #include "cpus.h"
 #include "gpu/post.h"
 #include "rsx_backend.h"
@@ -136,13 +137,13 @@ static PPU_FUNC(interrupt_main) {
 static void vblank_main() {
     SetThreadDescription(GetCurrentThread(), L"vertical blank"); timeBeginPeriod(1); static const bool follow = [] { const char* e = getenv("KZ_DISPLAY_SYNC"); return e ? *e != '0' : !getenv("KZ_NO_WINDOW"); }(); // KZ_DISPLAY_SYNC=1: the main monitor's, also without a window (measurements)
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); const double ntsc = f.QuadPart * 1001.0 / 60000.0; double next = (double)t.QuadPart; bool following = false;
+    LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); const bool xrClock=getenv("K2VR")!=nullptr; const double ntsc = f.QuadPart * (xrClock?1000.0:1001.0) / 60000.0; double next = (double)t.QuadPart; bool following = false;
     for (;;) {
         const int fps = game_fps(); s64 shift = 0; const u64 outside = pace_outside(&shift); const bool uncapped = fps == -1 && !outside; bool sync = false; // outside: a frame limit from somewhere else, whose rhythm the blanks keep to
         const double hz = follow && !uncapped ? display_follow(&sync) : 0, want = uncapped ? 1000 : fps == 0 ? (hz ? hz : 60) : fps < 0 ? (hz ? hz / 2 : 30) : fps == 45 ? 90 : fps <= 60 ? 60 : fps; // blanks a second (the engine counts two of them at 30 and 45)
-        frame_ns = outside ? outside : uncapped ? 0 : (u64)((fps <= 0 ? 1e9 : 1.001e9) / want * (counts_two(fps) ? 2 : 1)); int every = 0; if (sync && !outside) { const double q = hz / want; const int r = (int)std::lround(q); if (r >= 1 && std::fabs(q - r) < 0.006 * r) every = r; }
+        frame_ns = outside ? outside : uncapped ? 0 : (u64)((fps <= 0 || xrClock ? 1e9 : 1.001e9) / want * (counts_two(fps) ? 2 : 1)); int every = 0; if (sync && !outside) { const double q = hz / want; const int r = (int)std::lround(q); if (r >= 1 && std::fabs(q - r) < 0.006 * r) every = r; }
         if (every) { bool ok = true; for (int i = 0; i < every && ok; i++) ok = display_wait(); if (ok) { refresh_ns = (u64)(1e9 / hz); refresh_at = gcm_time_ns(); if (!following) kz_log("display: frames follow the monitor, one engine blank every %d refreshes", every); following = true; QueryPerformanceCounter(&t); next = (double)t.QuadPart; vblanks++; vblanks.notify_all(); SetEvent(vblank_event); continue; } }
-        if (following) kz_log("display: frames keep to a timer at %.2f Hz", fps <= 0 ? want : want * 1000.0 / 1001.0); following = false; refresh_ns = 0;
+        if (following) kz_log("display: frames keep to a timer at %.2f Hz", fps <= 0 || xrClock ? want : want * 1000.0 / 1001.0); following = false; refresh_ns = 0;
         const double was = next; if (outside) next += std::max(outside / (counts_two(fps) ? 2. : 1.) + (double)shift, outside * .2) * 1e-9 * f.QuadPart; else next += fps <= 0 ? f.QuadPart / want : ntsc * 60.0 / want;
 #ifndef _WIN32
         { bool one = false; double due = 0; const bool on = follow && !uncapped && !outside && display_next(was / f.QuadPart, want, fps == 30 || fps == 45 ? fps : want, due, one); if (on) next = due * f.QuadPart; one_blank = one; own_place = on; // Linux: the timer keeps to the screen's refreshes
@@ -195,6 +196,7 @@ static std::atomic<u32> flip_now{ 0 };                                  // cellG
 static void do_flip(u32 id) {
     if (static const bool lat = getenv("KZ_LATENCY") || getenv("KZ_PRESENT_LOG"); lat) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat flip %lld", q.QuadPart); }
     timeline("flip", id); if (flip_mode == 1) { u64 v = vblanks; vblanks.wait(v); }
+    k2vr::takeFlip(id);
     rsx_flip(bufs[id & 7].offset, bufs[id & 7].pitch, bufs[id & 7].w, bufs[id & 7].h);
     release(LABELS + 0x10, 0);                                           // label 1: the driver clears it when a flip completes; the engine waits on it
     flips++; { std::lock_guard g(intr_lock); pending_flips++; } SetEvent(vblank_event);
@@ -384,7 +386,7 @@ HLE(cellGcmSetQueueHandler) { h_queue = A32(0); }
 HLE(_cellGcmSetFlipCommand) { // (context*, id)
     u32 cx = A32(0), id = A32(1), cur = ld32(P(cx + 8)); if (id > 7) RET(0x802100FF);
     if (cur + 8 > ld32(P(cx + 4))) { u32 cb = ld32(P(cx + 12)); ctx.r[3] = cx; ctx.r[4] = 2; guest_call(ctx, cb); if ((s32)A32(0)) RET(A32(0)); cur = ld32(P(cx + 8)); }
-    if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat setflip %lld", q.QuadPart); } timeline("game flip", id); jit_game_flip(); pace_queue_flip(); // KZ_LATENCY: when the game asked for each flip, which the queue thread shows later ("lat flip")
+    if (static const bool lat = getenv("KZ_LATENCY") != nullptr; lat) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("lat setflip %lld", q.QuadPart); } k2vr::queueFlip(id); timeline("game flip", id); jit_game_flip(); pace_queue_flip(); // KZ_LATENCY: when the game asked for each flip, which the queue thread shows later ("lat flip")
     st32(P(cur), 1 << 18 | M_FLIP); st32(P(cur + 4), id); st32(P(cx + 8), cur + 8); RET(OK);
 }
 // Tiling and depth-culling hints describe how the RSX stores surfaces. The renderer keeps surfaces as images, so they are only recorded.

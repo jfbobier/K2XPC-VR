@@ -5,6 +5,7 @@
 // A batch is owned by exactly one of them at a time, so there are no locks on the hot path.
 #pragma once
 #include "shader.h"
+#include "../k2vr.h"
 #include <vulkan/vulkan.h>
 #include <atomic>
 #include <functional>
@@ -52,7 +53,7 @@ inline VkImageLayout image_layout(const Image* i, VkImageLayout l) {
     return i->general && (l == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || l == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL || l == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) ? VK_IMAGE_LAYOUT_GENERAL : l;
 }
 extern std::atomic<u32> vk_errors;                                     // validation errors seen so far
-#define VKC(x) do { VkResult r_ = (x); if (r_ < 0) kz_fatal(nullptr, "vulkan: %s = %d (%s:%d)", #x, (int)r_, __FILE__, __LINE__); } while (0)
+#define VKC(x) do { VkResult r_ = (x); if (r_ < 0) kz_fatal(nullptr, "vulkan: %s = %d (%s:%d)", #x, (int)r_, __FILE_NAME__, __LINE__); } while (0)
 
 struct InitOptions { bool window = true, validate = false; std::string cache_dir; };
 void vk_init(const InitOptions& o);
@@ -86,7 +87,7 @@ struct PassBegin { VkRenderPass rp; VkFramebuffer fb; u32 w, h; u32 target, dept
 // Something laid over the frame when it is presented (trophies.cpp). page: x, y and the clip are in the menus' picture of 1280x720, which stands in the middle; otherwise it hangs top right, below the
 // FPS counter, x pixels further to the right. w, h: pixels, one to one from sx, sy of the image; fade 0 .. 1 (gone)
 struct Over { VkDescriptorSet set; bool page; float x, y, w, h, cx0, cy0, cx1, cy1; s32 sx, sy; float fade; };
-struct Present { std::vector<Over> over; Image* src = nullptr; VkRect2D rect{}; bool filter = true; Image* overlay = nullptr; VkDescriptorSet overlay_set = VK_NULL_HANDLE; VkPipeline overlay_pipe = VK_NULL_HANDLE; float colours = 1; VkDescriptorSet colours_set = VK_NULL_HANDLE; VkPipeline colours_pipe = VK_NULL_HANDLE; bool hdr = false, scene = false; float white = 0, peak = 0; u64 world = 0; /* the time it shows (pacing.cpp) */ VkPipeline hdr_pipe = VK_NULL_HANDLE; }; // overlay: the FPS counter (counter.cpp), top right. colours: not 1: SATURATION, src is drawn and not copied (saturation.cpp). hdr: hdr.cpp; scene: src shows the game's scene, and its alpha says how far the HUD covers it; white, peak: nits
+struct Present { k2vr::Frame vr{}; std::vector<Over> over; Image* src = nullptr; VkRect2D rect{}; bool filter = true; Image* overlay = nullptr; VkDescriptorSet overlay_set = VK_NULL_HANDLE; VkPipeline overlay_pipe = VK_NULL_HANDLE; float colours = 1; VkDescriptorSet colours_set = VK_NULL_HANDLE; VkPipeline colours_pipe = VK_NULL_HANDLE; bool hdr = false, scene = false; float white = 0, peak = 0; u64 world = 0; /* the time it shows (pacing.cpp) */ VkPipeline hdr_pipe = VK_NULL_HANDLE; }; // overlay: the FPS counter (counter.cpp), top right. colours: not 1: SATURATION, src is drawn and not copied (saturation.cpp). hdr: hdr.cpp; scene: src shows the game's scene, and its alpha says how far the HUD covers it; white, peak: nits
 
 // A copy out of the game's memory into upload memory that has been put off: the recorder does it before it records the batch, so that the queue thread, which everything waits for, does
 // not have to. The game may use that memory again once a label behind the draw says so, so chores_settle() comes before every label.
