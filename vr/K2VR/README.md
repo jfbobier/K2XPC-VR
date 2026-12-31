@@ -1,10 +1,10 @@
 # Killzone 2 VR for Windows
 
-This Windows x64 mod adds seated OpenXR support to [K2XPC 1.1.9](https://github.com/dodoflump/K2XPC/releases/tag/v1.1.9). Use your own US game and update (BCUS98116), a Vulkan graphics driver and a writable location. The ZIP includes no game data or locally translated game module.
+This Windows x64 mod adds seated OpenXR support to [K2XPC 1.1.9](https://github.com/dodoflump/K2XPC/releases/tag/v1.1.9). Use 64-bit Windows 10 or 11, an AVX2 CPU, a Vulkan graphics driver, .NET Framework 4.8 and a writable folder. The ZIP includes no game data or locally translated game module.
 
 ## Install
 
-Extract **K2XPC-1.1.9-vr.2-win64.zip** into your existing game folder. The following paths should exist alongside each other. Keep all other disc and update files in place, including movies and any installed DLC.
+Use your own US copy (**BCUS98116**) with the **1.29** `EBOOT.elf` and **1.28** update data. Keep the `patch_data_ps3` folder with the rest of the update. Extract [K2XPC-1.1.9-vr.2-win64.zip](https://github.com/jfbobier/K2XPC-VR/releases/latest) into your game folder. The following paths should exist alongside each other. Keep all other disc and update files in place, including movies and any installed DLC.
 
 ```text
 Killzone VR Settings.exe
@@ -17,7 +17,7 @@ UPDATE AND GAME DATA HERE/
   BCUS98116/USRDIR/added_data_ps3.psarc
 ```
 
-Open **Killzone VR Settings.exe**. Allow several minutes on first launch for the local game build and shaders. Check `K2VR/Local/build.log` if preparation fails. The original flat launcher, game files and saves stay separate. To upgrade, close the game and settings app, back up `K2VR\Local` and extract the new ZIP over the previous installation. Keep your local game module, profile and settings. The trial launcher is no longer needed.
+Open **Killzone VR Settings.exe**, select **Killzone 2**, then choose **OpenXR headset** for PC VR or **Simulator** to preview on a monitor. Select your aiming hand and stereo mode, then click **Play Killzone 2**. Allow several minutes on first launch for the local game build and shaders. Check `K2VR/Local/build.log` if preparation fails. The original flat launcher, game files and saves stay separate. To upgrade, close the game and settings app, back up `K2VR\Local` and extract the new ZIP over the previous installation. Keep your local game module, profile and settings.
 
 ## Choose the stereo mode
 
@@ -39,17 +39,17 @@ The headset modes use your active Windows OpenXR runtime. Connect your headset a
 
 ## Choose your aiming hand
 
-Open **Killzone VR Settings.exe** next to the VR folder. The app needs .NET Framework 4.8. It detects both games if the folders are siblings named `Killzone2_PC` and `Killzone3_PC`. Either installation also works alone. Choose a launch profile first, then adjust resolution per eye and the game FPS limit. **Save** and **Play** remember the current game’s choices in `K2VR/Local/VRSettings.ini`. The first launch defaults to the simulator and right controller.
+Open **Killzone VR Settings.exe** next to the VR folder. It detects both games if the folders are siblings named `Killzone2_PC` and `Killzone3_PC`. Either installation also works alone. Choose a launch profile first, then adjust resolution per eye and the game FPS limit. **Save** and **Play** remember the current game’s choices in `K2VR/Local/VRSettings.ini`. The first launch defaults to **Simulator** and **Right controller**. Switch **Launch profile** to **OpenXR headset** for a connected headset. The **Headset** button under **Aim with** changes how you aim.
 
 - **Right controller** points the weapon. The right trigger fires and the left trigger operates the sights.
 - **Left controller** points the weapon. The left trigger fires and the right trigger operates the sights.
 - **Headset** ties aim to your view. The right trigger fires. Stick functions stay the same in all three modes.
 
-With a tracked controller on foot, look around freely and use the **green dot** in the headset to aim. The original HUD can still show a centered crosshair. This tracks the controller’s direction. The game still owns the gun position, rotation limits and animations. If tracking drops, the game uses head aim. Press F7 or click both sticks to recenter. Vehicles, scripted sequences and scopes can behave differently. Use the headset mode of aiming if a scene requires centered sights.
+With a tracked controller on foot, look around freely and use the **green dot** in the headset to aim. The original HUD can still show a centered crosshair. The green dot tracks the controller’s direction. The game still owns the gun position, rotation limits and animations. If tracking drops, the game uses head aim. Face forward and press **F7** or click both sticks together to recenter. Vehicles, scripted sequences and scopes can behave differently. Use the headset mode of aiming if a scene requires centered sights.
 
 **Play Killzone 2 VR.cmd** continues to default to head aim independently of the app. To select a hand from the command line, run `"Play Killzone 2 VR.cmd" -Mode Headset -Aim Left`. Valid values are `Right`, `Left` and `Head`.
 
-In the simulator, enter gameplay, open PowerShell in `K2VR` and run the following with right-hand aim selected. Hand angles in the simulator are relative to the simulated headset.
+To try this on a monitor, choose **Simulator** and **Right controller**. Spawn in **Skirmish** and open PowerShell in `K2VR`. Run the commands one at a time. The second fires to your right. The third turns your head left while keeping the weapon pointed at the same spot. The simulator measures hand angles relative to the headset.
 
 ```powershell
 .\Set-Pose.ps1 -Yaw 0 -Pitch 0 -Hand Right
@@ -67,23 +67,31 @@ Turn your head to look around. The right stick turns your character. F7 or click
 
 Menus, movies and scripted views without player control use a floating screen. Aiming through the optic gives both eyes the same centered image to align the reticle. Head tracking remains active. Lowering the weapon restores stereo. Vehicles and scripted camera changes may stay on the screen. The preview window uses the simulator's own layout and can compress the menu image.
 
-## Controls
+## Meta Quest Touch controls
 
-Use the keyboard and mouse, a conventional gamepad, or compatible OpenXR controllers. The default game layout determines what each emulated button does.
+**Right controller · A / B** &nbsp; **Left controller · X / Y**
 
-| OpenXR input | Game control |
-| --- | --- |
-| Left stick / right stick | Move / turn |
-| Firing trigger | R1, fire |
-| Opposite trigger | R3, toggle sights |
-| Left / right grip | L2 / R2 |
-| Left / right stick click | L3 / L1 |
-| A / B | Cross / Circle, confirm / back |
-| X / Y | Square / Triangle |
-| Left menu or A and B together | Start |
-| Both grips and right stick | Directional pad |
+Use the default in-game layout. The last column translates the PlayStation prompts you’ll see on screen.
 
-For a quick test, select Skirmish, choose a map and a small number of bots, select a faction and spawn. The campaign starts with a scripted sequence. Wait for player control before checking head aiming.
+| Quest input | Action | Game button |
+| --- | --- | --- |
+| Right **A** | Confirm in menus or jump | Cross (×) |
+| Right **B** | Go back or interact | Circle (○) |
+| Left **X** | Reload or pick up a weapon | Square (□) |
+| Left **Y** | Switch weapon | Triangle (△) |
+| Left stick / right stick | Move / turn | Left stick / right stick |
+| Click left stick / click right stick | Sprint / melee | L3 / L1 |
+| Right trigger / left trigger | Fire / aim down sights (default) | R1 / R3 |
+| Left grip / right grip | Crouch or take cover / throw grenade | L2 / R2 |
+| Hold both grips and move the right stick | Choose a direction | D-pad |
+| Left Menu button or right **A + B** together | Pause or resume | Start |
+| Click both sticks together or press **F7** | Recenter tracking | VR shortcut |
+
+Selecting **Left controller** under **Aim with** swaps the triggers. The left trigger fires and the right trigger operates the sights. The face buttons, grips and sticks keep their usual functions. With **Headset** aim, look at your target and fire with the right trigger.
+
+On Valve Index, left A and B take the place of X and Y. A gamepad or keyboard and mouse also work.
+
+For a quick test, select **Skirmish**, choose a map and a small number of bots, select a faction and spawn. With either hand selected, point at a wall and fire at the green dot. Keep your hand steady while you turn your head to check independent aiming. The campaign starts with a scripted sequence. Wait for player control before checking head aiming.
 
 ## Options
 
@@ -117,6 +125,6 @@ In simulator mode, open PowerShell in the K2VR folder and try these commands dur
 
 Keep the launcher and K2VR folder next to the original UPDATE AND GAME DATA HERE folder. You can move the whole Killzone2_PC folder together. The mod uses no WSL, development workspace or Internet connection at launch. The generated module and shaders are local to your game copy. Keep them private.
 
-Your VR profile is in `K2VR\Local\userdata`. The simulator and test profile have their own folders. Back up your profile before removing the mod. To uninstall, close the game and remove only the two settings app files, the VR command file and the K2VR folder.
+Your VR profile is in `K2VR\Local\userdata`. Simulator and headset play share this profile. The `-TestInput` option uses a separate `simtest` profile. Back up your profile before removing the mod. To uninstall, close the game and remove only the two settings app files, the VR command file and the K2VR folder.
 
 Check `K2VR\Local\play.log` for the OpenXR session, game and compositor rates. A focused session reports state 5. On foot, look for `projection` with `stereo=1` and both L and R counts increasing. Simultaneous mode logs `paired Vulkan passes enabled` and `eye=3` with matching L and R counts. Alternating mode uses `eye=0` and `eye=1`. Sights and Mono use `eye=2`. If the log reports desktop fallback, check your active runtime, GPU selection and headset connection. OpenXR support was tested using the bundled simulator. A physical headset, motion controllers and the RTX 5090 target remain unverified.
