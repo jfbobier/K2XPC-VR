@@ -16,7 +16,8 @@ echo   2   Headset          Start here with a connected OpenXR headset
 echo   3   RTX 5090         4K per eye, 200 game fps requested
 echo   Q   Quit
 echo.
-echo   Gameplay alternates eyes. Each eye updates at half the game rate.
+echo   This menu uses alternating stereo. For both eyes on each frame,
+echo   choose Simultaneous stereo in Killzone VR Settings.exe.
 echo   Press F7 during play to recenter. Keep this window open.
 echo.
 choice /c 123Q /n /m "  Choose 1, 2, 3 or Q: "

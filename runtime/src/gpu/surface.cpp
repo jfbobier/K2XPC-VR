@@ -40,17 +40,32 @@ void convert(Util u, Image* dst, Image* src, UtilPush push, bool depth_write, u3
     if (sz && src->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { b[1] = b[0]; b[1].view = image_view(src, VK_IMAGE_VIEW_TYPE_2D, src->fmt, VK_IMAGE_ASPECT_STENCIL_BIT, SW_ID, 0, 1); mask = 3; }
     VkDescriptorSet set = texture_set(b, mask); const VkRect2D area{ { 0, 0 }, { dst->w, dst->h } }, part = only ? *only : area;
     static const char* const kinds[] = { "util 0", "util 1", "util 2", "util 3", "util 4", "util 5", "util 6", "util 7", "util 8", "util 9", "util 10", "util 11", "util 12", "util 13" }; if (trace) kz_log("trace: convert util %d for %08X into %ux%u part %u,%u %ux%u", (int)u, mark_ea, dst->w, dst->h, part.offset.x, part.offset.y, part.extent.width, part.extent.height); const Mark mk = mark_of(only ? "util partly" : kinds[std::min((u32)u, 13u)], dst, 0);
+    const auto fb0=fb;const auto set0=set;
+    for(unsigned side=0;side<=(dst->other?1u:0u);++side){
+    auto fb=fb0;auto set=set0;
+    if(side){
+        VkImageView v2=pairedView(v);
+        fb=framebuffer(rp,&v2,1,dst->w,dst->h);
+        for(u32 m=mask;m;m&=m-1){
+            auto& z=b[__builtin_ctz(m)];z.view=pairedView(z.view);
+        }
+        set=texture_set(b,mask);
+    }
     cmd_fn([=](VkCommandBuffer cb) {
         VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO }; bi.renderPass = rp; bi.framebuffer = fb; bi.renderArea = area; vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport vp{ 0, 0, (float)area.extent.width, (float)area.extent.height, 0, 1 }; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &part); vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &set, 0, nullptr); vkCmdPushConstants(cb, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push); vkCmdDraw(cb, 3, 1, 0, 0); vkCmdEndRenderPass(cb); }, mk.name, mk.id);
+    }
 }
 static void blit(Image* s, VkRect2D a, Image* d, VkRect2D b, VkFilter f) {
     pass_end(); image_use(s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); image_use(d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true); VkImage si = s->i, di = d->i; bool same = a.extent.width == b.extent.width && a.extent.height == b.extent.height; if (trace) kz_log("trace: %s near %08X into %ux%u: %ux%u to %ux%u", same ? "copy" : "blit", mark_ea, d->w, d->h, a.extent.width, a.extent.height, b.extent.width, b.extent.height); const Mark mk = mark_of(same ? "copy" : "blit", d, 0);
+    for(unsigned side=0;side<=(d->other?1u:0u);++side){
+    if(side){di=d->other->i;if(s->other)si=s->other->i;}
     cmd_fn([=](VkCommandBuffer cb) {
         if (same) { VkImageCopy c{}; c.srcSubresource = c.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.srcOffset = { a.offset.x, a.offset.y, 0 }; c.dstOffset = { b.offset.x, b.offset.y, 0 }; c.extent = { a.extent.width, a.extent.height, 1 }; vkCmdCopyImage(cb, si, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, di, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c); return; } // bit copy, also between formats
         VkImageBlit c{}; c.srcSubresource = c.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.srcOffsets[0] = { a.offset.x, a.offset.y, 0 }; c.srcOffsets[1] = { a.offset.x + (s32)a.extent.width, a.offset.y + (s32)a.extent.height, 1 }; c.dstOffsets[0] = { b.offset.x, b.offset.y, 0 }; c.dstOffsets[1] = { b.offset.x + (s32)b.extent.width, b.offset.y + (s32)b.extent.height, 1 };
         vkCmdBlitImage(cb, si, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, di, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c, f); }, mk.name, mk.id);
+    }
 }
 // Texels of the guest -> texels of the image. Samples of a pixel stay neighbours, so it is pixels that are scaled.
 static u32 up_x(const Surface* s, u32 v) { return s->up_x(v / s->ax) * s->ax + v % s->ax; } static u32 up_y(const Surface* s, u32 v) { return s->up_y(v / s->ay) * s->ay + v % s->ay; }
@@ -87,7 +102,8 @@ static void from_texel(Surface* s) { // texel image -> native image
         convert(U_TEXEL_TO_DEPTH, s->native, t, p, true, 0);
         if (s->native->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) {
             image_use(s->native, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true); VkImage i = s->native->i;
-            cmd_fn([i](VkCommandBuffer cb) { VkClearDepthStencilValue z{}; VkImageSubresourceRange r{ VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 }; vkCmdClearDepthStencilImage(cb, i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &r); });
+            auto ri=s->native->other?s->native->other->i:VK_NULL_HANDLE;
+            cmd_fn([i,ri](VkCommandBuffer cb) { VkClearDepthStencilValue z{}; VkImageSubresourceRange r{ VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 }; vkCmdClearDepthStencilImage(cb, i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &r); if(ri)vkCmdClearDepthStencilImage(cb,ri,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&z,1,&r); });
             for (int b = 0; b < 8; b++) { p.bit = 1 << b; convert(U_TEXEL_TO_STENCIL, s->native, t, p, false, 1u << b); }
         }
     }
@@ -135,7 +151,9 @@ static void load(Surface* s, bool around = false) {
     ring_room((u64)row * th + 64, 0); RingPtr r = ring_alloc(row * th, 16); const u64 t0 = conv_log() ? gcm_time_ns() : 0; auto copy = [&] { copy_texels(r.p, row, guest(s->ea), s->pitch, tw, th, s->bpp, swap_of(*s), s->swizzled, false); }; if (around) watch_peek(s->ea, s->size(), copy); else copy(); if (t0) conv_note("surface load", s->swizzled, tw, th, s->bpp, gcm_time_ns() - t0);
     pass_end(); Image* t = texel_storage(s), * at = t; if (s->scaled()) at = temp_image(t->fmt, tw, th);
     image_use(at, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true); VkImage i = at->i; VkBufferImageCopy c{}; c.bufferOffset = r.off; c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; c.imageExtent = { tw, th, 1 };
-    cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyBufferToImage(cb, ring.b, i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c); });
+    auto ri=at->other?at->other->i:VK_NULL_HANDLE;
+    cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyBufferToImage(cb, ring.b, i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        if(ri)vkCmdCopyBufferToImage(cb, ring.b, ri, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c); });
     if (at != t) { resize(s, at, t); temp_done(at); }
     from_texel(s); s->version++; texel_current(s); stat_surface_loads++;
 }
@@ -298,7 +316,10 @@ bool surface_textures(const TexDesc& d, Surface* const* bound, u32 nb, Image*& i
         if (!c) { s->crops.push_back({ x, y, d.w, d.h, 0, image_create({ s->native->fmt, at.extent.width, at.extent.height, 1, 1, 1, 1, false, false, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT }) }); c = &s->crops.back(); }
         if (c->version != s->version) {
             c->version = s->version; pass_end(); image_use(s->native, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); image_use(c->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true); VkImage a = s->native->i, b = c->i->i; VkImageCopy r{}; r.srcSubresource = r.dstSubresource = { s->native->aspect, 0, 0, 1 }; r.srcOffset = { at.offset.x, at.offset.y, 0 }; r.extent = { at.extent.width, at.extent.height, 1 };
-            cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyImage(cb, a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r); });
+            auto ra=s->native->other?s->native->other->i:VK_NULL_HANDLE;
+            auto rb=c->i->other?c->i->other->i:VK_NULL_HANDLE;
+            cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyImage(cb, a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+                if(ra&&rb)vkCmdCopyImage(cb,ra,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,rb,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&r); });
         }
         if (c->i->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) { pass_end(); image_use(c->i, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false); } c->i->last_batch = cur->id; image = c->i; return true;
     }
@@ -327,7 +348,7 @@ Image* surface_alias(Surface* s, Image* i, VkFormat f) {
     Surface::Crop* c = nullptr; for (auto& q : s->crops) if (q.x == ~0u && q.y == i->uid && q.w == (u32)f) c = &q;
     if (c && (c->i->w != i->w || c->i->h != i->h)) { image_release(c->i); c->i = nullptr; }
     if (!c) { s->crops.push_back({ ~0u, i->uid, (u32)f, 0, 0, nullptr }); c = &s->crops.back(); }
-    if (!c->i) { c->i = image_create({ f, i->w, i->h, 1, 1, 1, 1, false, false, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT }); c->version = 0; }
+    if (!c->i) { c->i = image_create({ f, i->w, i->h, 1, 1, 1, 1, false, false, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT }); if(pairedViews)c->i->other=image_create({f,i->w,i->h,1,1,1,1,false,false,VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT}); c->version = 0; }
     if (c->version != s->version) { mark_ea = s->ea; blit(i, whole(i), c->i, whole(c->i), VK_FILTER_NEAREST); c->version = s->version; }
     if (c->i->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) { pass_end(); image_use(c->i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false); } c->i->last_batch = cur->id; return c->i;
 }

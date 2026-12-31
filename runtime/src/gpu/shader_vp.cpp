@@ -3,6 +3,7 @@
 #include "shader.h"
 #include "spirv.h"
 #include <algorithm>
+namespace rsx { extern bool pairedViews; }
 #include <cstdio>
 #include <set>
 using spvb::Id; using spvb::Words;
@@ -259,6 +260,14 @@ Words Vp::run() {
     }
     auto uni = [&](u32 m, u32 c) { return load(t_f32, chain(spv::StorageClassUniform, t_f32, ubo, { u(m), u(c) })); };
     Id p[4]; for (u32 c = 0; c < 3; c++) p[c] = add(fop(spv::OpFMul, out[0][c], uni(0, c)), fop(spv::OpFMul, out[0][3], uni(1, c)));
+    if(rsx::pairedViews && !opt.points){
+        // K2 also uses the main depth target for full-screen quads (w=1).
+        // Limit binocular disparity for very close objects like the weapon.
+        const Id depthScale=clampf(out[0][3],0.f,1.f);
+        Id shift=fop(spv::OpFMul,uni(0,3),depthScale);
+        const Id screen=op(spv::OpFOrdEqual,t_bool,{out[0][3],one});
+        p[0]=add(p[0],op(spv::OpSelect,t_f32,{screen,zero,shift}));
+    }
     p[3] = out[0][3]; store(chain(spv::StorageClassOutput, v_f[4], gl, { i_(0) }), vec4(p));
     if (opt.points) store(chain(spv::StorageClassOutput, t_f32, gl, { i_(1) }), fop(spv::OpFMul, info.out_mask >> 6 & 1 ? out[6][0] : uni(0, 3), uni(1, 3)));
     return finish(spv::ExecutionModelVertex);

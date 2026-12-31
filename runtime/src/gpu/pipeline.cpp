@@ -345,6 +345,7 @@ VkFramebuffer framebuffer(VkRenderPass rp, const VkImageView* v, u32 n, u32 w, u
     VkFramebufferCreateInfo ci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO }; ci.renderPass = rp; ci.attachmentCount = n; ci.pAttachments = v; ci.width = w; ci.height = h; ci.layers = 1; VKC(vkCreateFramebuffer(vk.dev, &ci, nullptr, &f)); return f;
 }
 void framebuffers_drop(Image* i) {
+    if(i->other)framebuffers_drop(i->other);
     for (auto it = fbs.begin(); it != fbs.end();) {
         bool hit = false; for (auto& [k, v] : i->views) hit |= std::find(it->first.v, it->first.v + 5, v) != it->first.v + 5;
         if (!hit) { ++it; continue; }

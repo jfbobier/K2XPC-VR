@@ -18,7 +18,11 @@ struct MemBlock;
 struct Mem { VkDeviceMemory m = VK_NULL_HANDLE; VkDeviceSize off = 0, size = 0; u8* map = nullptr; MemBlock* block = nullptr; };
 struct Buffer { VkBuffer b = VK_NULL_HANDLE; Mem mem; VkDeviceSize size = 0; };
 
+// Same simulation tick, separate attachments. Read-only assets stay shared.
+extern bool pairedViews;
+VkImageView pairedView(VkImageView);
 struct Image {
+    Image* other = nullptr;
     VkImage i = VK_NULL_HANDLE; Mem mem; VkFormat fmt{}; VkImageAspectFlags aspect = 0;
     u32 w = 0, h = 0, d = 1, levels = 1, layers = 1, samples = 1; bool cube = false, mutable_fmt = false;
     bool general = false;                                                     // vk.depth_general: this depth image is drawn to and read in VK_IMAGE_LAYOUT_GENERAL (image_layout)
@@ -82,8 +86,10 @@ struct DrawCmd {
     Pipeline* pipe; VkDescriptorSet tex; u32 vs_off, fs_off, vs_set;   // vs_set: which vertex/uniform descriptor set (always 0 for now)
     u32 count, first, index_off; u8 index;                             // index: 0 none, 2 or 4 bytes
     DrawState s;
+    VkDescriptorSet otherTex{};
+    u32 otherVS{};
 };
-struct PassBegin { VkRenderPass rp; VkFramebuffer fb; u32 w, h; u32 target, depth, formats; }; // the last three: addresses and number of colour targets, for KZ_GPU_PASSES
+struct PassBegin { VkRenderPass rp; VkFramebuffer fb; u32 w, h; u32 target, depth, formats; VkFramebuffer other{}; }; // the last three: addresses and number of colour targets, for KZ_GPU_PASSES
 // Something laid over the frame when it is presented (trophies.cpp). page: x, y and the clip are in the menus' picture of 1280x720, which stands in the middle; otherwise it hangs top right, below the
 // FPS counter, x pixels further to the right. w, h: pixels, one to one from sx, sy of the image; fade 0 .. 1 (gone)
 struct Over { VkDescriptorSet set; bool page; float x, y, w, h, cx0, cy0, cx1, cy1; s32 sx, sy; float fade; };

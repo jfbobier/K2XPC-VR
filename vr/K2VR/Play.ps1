@@ -6,10 +6,13 @@ param(
     [ValidateRange(0,80)][int]$IPD=64,
     [int]$Height=0,[int]$EyeWidth=0,[int]$Rate=0,
     [ValidateRange(80,135)][int]$Fov=110,
-    [switch]$Mono,[switch]$Cinema,[switch]$SwapEyes,[switch]$SetupOnly,[switch]$Rebuild,
+    [switch]$Simultaneous,[switch]$Mono,[switch]$Cinema,[switch]$SwapEyes,[switch]$SetupOnly,[switch]$Rebuild,
     [switch]$TestInput,[switch]$Mute,[switch]$TraceCamera
 )
 $ErrorActionPreference='Stop'
+if($Simultaneous -and ($Mono -or $Cinema -or $IPD -eq 0)){
+    throw 'Choose one view mode. Simultaneous stereo requires a nonzero IPD and cannot be combined with -Mono or -Cinema.'
+}
 $here=$PSScriptRoot
 $root="$here\Local"
 $engine="$here\K2XPC"
@@ -83,7 +86,10 @@ if($Rebuild -or !$stamp -or $stamp.Length -lt 64 -or !(Test-Path $module) -or !(
 if($SetupOnly){Write-Host 'Local game module and shaders are ready.';return}
 if(!$Height){$Height=if($Mode -eq '5090'){2160}elseif($Mode -eq 'Headset'){1440}else{540}}
 if(!$EyeWidth){$EyeWidth=if($Mode -eq '5090'){3840}elseif($Mode -eq 'Headset'){2560}else{960}}
-if(!$Rate){$Rate=if($Mode -eq '5090'){200}elseif($Mode -eq 'Headset'){180}else{60}}
+if(!$Rate){
+    $Rate=if($Mode -eq '5090'){100}elseif($Mode -eq 'Headset'){90}else{60}
+    if(!$Simultaneous -and $Mode -ne 'Simulator'){$Rate*=2}
+}
 if($Height -notin @(360,480,540,720,900,1080,1440,2160) -or $Rate -notin @(-1,30,45,60,75,90,100,120,180,200) -or $EyeWidth -lt 640 -or $EyeWidth -gt 4096){throw 'Unsupported resolution or frame rate. See README.md.'}
 $env:KZ_VR_AIM=@{Head='0';Right='1';Left='2'}[$Aim]
 $env:KZ_HEIGHT="$Height"
@@ -94,6 +100,8 @@ $env:KZ_FOCUS='1'
 $env:KZ_LOG_TIME='1'
 $env:K2VR='1'
 $env:K2VR_MONO=[string][int]$Mono.IsPresent
+$env:K2VR_PAIR=[string][int]$Simultaneous.IsPresent
+$env:K2VR_AUTO_IPD=if($Simultaneous -and !$PSBoundParameters.ContainsKey('IPD')){'1'}else{'0'}
 $env:K2VR_IPD="$IPD"
 $env:K2VR_FOV="$Fov"
 $env:K2VR_WIDTH="$EyeWidth"
@@ -116,6 +124,7 @@ if($Mode -eq 'Simulator'){
 } else {
     Write-Host 'Using the active Windows OpenXR runtime. Connect the headset before starting.'
 }
-Write-Host "K2VR $Mode. Game height $Height. Requested eye width $EyeWidth. Game rate $Rate. F7 recenters."
+$viewMode=if($Cinema){'Cinema'}elseif($Mono -or !$IPD){'Mono'}elseif($Simultaneous){'Simultaneous stereo'}else{'Alternating stereo'}
+Write-Host "K2VR $Mode. $viewMode. Game height $Height. Requested eye width $EyeWidth. Game rate $Rate. F7 recenters."
 Write-Host "Log file $root\play.log"
 Start-K2Process ('"'+$elf+'" "'+$user+'"') 'play'

@@ -88,7 +88,14 @@ VkFormat format_twin(VkFormat f) {
     switch (f) { case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SRGB; case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM; case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK; case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
     case VK_FORMAT_BC2_UNORM_BLOCK: return VK_FORMAT_BC2_SRGB_BLOCK; case VK_FORMAT_BC2_SRGB_BLOCK: return VK_FORMAT_BC2_UNORM_BLOCK; case VK_FORMAT_BC3_UNORM_BLOCK: return VK_FORMAT_BC3_SRGB_BLOCK; case VK_FORMAT_BC3_SRGB_BLOCK: return VK_FORMAT_BC3_UNORM_BLOCK; default: return VK_FORMAT_UNDEFINED; }
 }
-Image* image_create(const ImageDesc& d) {
+bool pairedViews=false;
+// The front end owns this table. The recorder only receives resolved handles.
+static std::map<VkImageView,VkImageView> viewsR;
+VkImageView pairedView(VkImageView source){
+    auto p=viewsR.find(source);
+    return p==viewsR.end()?source:p->second;
+}
+static Image* singleImage(const ImageDesc& d) {
     static std::atomic<u32> uid{ 1 }; auto* i = new Image; i->fmt = d.fmt; i->w = d.w; i->h = d.h; i->d = d.d; i->levels = d.levels; i->layers = d.layers; i->samples = d.samples; i->cube = d.cube; i->mutable_fmt = d.mutable_fmt; i->aspect = aspect_of(d.fmt); i->uid = uid++;
     VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO }; ci.imageType = d.d > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D; ci.format = d.fmt; ci.extent = { d.w, d.h, d.d }; ci.mipLevels = d.levels; ci.arrayLayers = d.layers;
     ci.samples = (VkSampleCountFlagBits)d.samples; ci.usage = d.usage; ci.flags = (d.cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | (d.mutable_fmt ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0);
@@ -98,7 +105,23 @@ Image* image_create(const ImageDesc& d) {
     VKC(vkCreateImage(vk.dev, &ci, nullptr, &i->i)); VkMemoryRequirements r; vkGetImageMemoryRequirements(vk.dev, i->i, &r);
     i->mem = mem_take(r, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, true); VKC(vkBindImageMemory(vk.dev, i->i, i->mem.m, i->mem.off)); return i;
 }
-void image_destroy_now(Image* i) { for (auto& [k, v] : i->views) vkDestroyImageView(vk.dev, v, nullptr); vkDestroyImage(vk.dev, i->i, nullptr); mem_give(i->mem); delete i; }
+Image* image_create(const ImageDesc& d) {
+    Image* l=singleImage(d);
+    if(pairedViews && (d.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT)))
+        l->other=singleImage(d);
+    return l;
+}
+void image_destroy_now(Image* i) {
+    if(i->other) {
+        for(auto& [k,v]:i->views)viewsR.erase(v);
+        image_destroy_now(i->other);
+    }
+    for (auto& [k, v] : i->views) vkDestroyImageView(vk.dev, v, nullptr);
+    vkDestroyImage(vk.dev, i->i, nullptr);
+    mem_give(i->mem);
+    delete i;
+}
 VkImageView image_view(Image* i, VkImageViewType type, VkFormat fmt, VkImageAspectFlags aspect, u32 swizzle, u32 first, u32 levels) {
     if (!levels) levels = i->levels - first;
     u64 key = (u64)fmt << 32 | (u64)type << 28 | (u64)aspect << 24 | (u64)swizzle << 10 | first << 5 | levels; if (fmt != i->fmt && (!i->mutable_fmt || (i->listed && fmt != i->twin))) kz_fatal(nullptr, "view format %d of an image with format %d", fmt, i->fmt);
@@ -106,7 +129,13 @@ VkImageView image_view(Image* i, VkImageViewType type, VkFormat fmt, VkImageAspe
     static const VkComponentSwizzle s[] = { VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE };
     VkImageViewCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO }; ci.image = i->i; ci.viewType = type; ci.format = fmt; ci.subresourceRange = { aspect, first, levels, 0, i->layers };
     if (swizzle != SW_ID) ci.components = { s[swizzle & 7], s[swizzle >> 3 & 7], s[swizzle >> 6 & 7], s[swizzle >> 9 & 7] };
-    VKC(vkCreateImageView(vk.dev, &ci, nullptr, &v)); return v;
+    VKC(vkCreateImageView(vk.dev, &ci, nullptr, &v));
+    if(i->other){
+        i->other->general=i->general;
+        i->other->mutable_fmt=i->mutable_fmt;
+        viewsR[v]=image_view(i->other,type,fmt,aspect,swizzle,first,levels);
+    }
+    return v;
 }
 
 // ---- batches
@@ -250,7 +279,11 @@ static void barrier(VkCommandBuffer cb, VkImage i, VkImageAspectFlags a, VkImage
 void image_use(Image* i, VkImageLayout to, bool will_write) {
     i->last_batch = cur->id; bool attachment = to == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL || to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || to == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
     if (i->layout == to && (attachment || !(i->written || will_write))) { i->written |= will_write; return; } // attachments: the render pass has its own dependencies
-    VkImage h = i->i; VkImageAspectFlags a = i->aspect; VkImageLayout from = i->layout; const VkImageLayout rf = image_layout(i, from), rt = image_layout(i, to); cmd_fn([=](VkCommandBuffer cb) { barrier(cb, h, a, from, to, rf, rt); }); i->layout = to; i->written = will_write;
+    VkImage h = i->i; VkImageAspectFlags a = i->aspect; VkImageLayout from = i->layout; const VkImageLayout rf = image_layout(i, from), rt = image_layout(i, to); VkImage h2=i->other?i->other->i:VK_NULL_HANDLE;
+    cmd_fn([=](VkCommandBuffer cb) {
+        barrier(cb, h, a, from, to, rf, rt);
+        if(h2)barrier(cb,h2,a,from,to,rf,rt);
+    }); i->layout = to; i->written = will_write;
 }
 static void upload_note(Image* i, Upload&& u) {
     u.i = i->i; u.aspect = i->aspect; u.from = i->layout; u.to = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; u.waits = i->last_batch > finished;
@@ -418,20 +451,30 @@ static void swap_create() {
 static void record_draws(VkCommandBuffer cb, Batch& b) {
     u32 pass_index = 0, draws_seen = 0, pass_draws = 0; auto mark = [&](u64 what) { if (b.marks.size() < MARKS - 2) { vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, b.times, 2 + (u32)b.marks.size()); b.marks.push_back(what); } }; if (marks_on) mark(0); // uploads and vertices
     VkPipeline pipe = VK_NULL_HANDLE; VkDescriptorSet tex = VK_NULL_HANDLE; u32 vs = ~0u, fs = ~0u; DrawState s; bool fresh = true; u32 ix_kind = 0, pass_w = 0, pass_h = 0; float vz0 = -1, vz1 = -1; bool in_pass = false;
-    for (const Cmd& c : b.cmds) switch (c.type) {
+    // Record a complete second render pass using the same game tick.
+    // Only the first eye issues occlusion queries for the guest.
+    bool right = false;
+    size_t begin = 0;
+    for (size_t at = 0; at < b.cmds.size();) switch (const Cmd& c = b.cmds[at++]; c.type) {
     case Cmd::PASS: {
-        const PassBegin& p = b.passes[c.index]; VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO }; bi.renderPass = p.rp; bi.framebuffer = p.fb; bi.renderArea = { { 0, 0 }, { p.w, p.h } };
+        const PassBegin& p = b.passes[c.index]; VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO }; bi.renderPass = p.rp; bi.framebuffer = right ? p.other : p.fb; begin = at - 1; bi.renderArea = { { 0, 0 }, { p.w, p.h } };
         vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE); in_pass = true; pass_index = c.index; pass_draws = draws_seen; pass_w = p.w; pass_h = p.h; vz0 = -1; break; }
-    case Cmd::END: vkCmdEndRenderPass(cb); in_pass = false; if (marks_on) mark(1ull << 63 | (u64)(draws_seen - pass_draws) << 16 | pass_index); break;
+    case Cmd::END: vkCmdEndRenderPass(cb); in_pass = false;
+        if(!right && b.passes[pass_index].other) {
+            right = true; at = begin; fresh = true; tex = VK_NULL_HANDLE; vs = ~0u; break;
+        }
+        right=false; if (marks_on) mark(1ull << 63 | (u64)(draws_seen - pass_draws) << 16 | pass_index); break;
     case Cmd::FN: b.fns[c.index](cb); if (marks_on && !in_pass) mark(1ull << 62 | c.index); pipe = VK_NULL_HANDLE; tex = VK_NULL_HANDLE; vs = ~0u; fresh = true; vz0 = -1; break; // may have bound its own state
-    case Cmd::QUERY: vkCmdBeginQuery(cb, b.queries, c.index, vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); break;
-    case Cmd::QUERY_END: vkCmdEndQuery(cb, b.queries, c.index); break;
+    case Cmd::QUERY: if(right)break; vkCmdBeginQuery(cb, b.queries, c.index, vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); break;
+    case Cmd::QUERY_END: if(right)break; vkCmdEndQuery(cb, b.queries, c.index); break;
     case Cmd::DRAW: {
         const DrawCmd& d = b.draws[c.index]; const DrawState& n = d.s; draws_seen++;
         VkPipeline p = d.pipe->ready.load(std::memory_order_acquire) ? d.pipe->p.load() : pipeline_wait(d.pipe);
         if (p != pipe) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); pipe = p; }
-        if (d.vs_off != vs || d.fs_off != fs) { u32 dyn[2] = { vs = d.vs_off, fs = d.fs_off }; vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_STATE, 1, &state_set, 2, dyn); }
-        if (d.tex && d.tex != tex) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &(tex = d.tex), 0, nullptr);
+        const auto vo=right?d.otherVS:d.vs_off;
+        const auto ts=right?d.otherTex:d.tex;
+        if (vo != vs || d.fs_off != fs) { u32 dyn[2] = { vs = vo, fs = d.fs_off }; vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_STATE, 1, &state_set, 2, dyn); }
+        if (ts && ts != tex) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, SET_TEX, 1, &(tex = ts), 0, nullptr);
         auto differs = [&](auto& x, auto& y) { return fresh || memcmp(&x, &y, sizeof x); };
         if (n.z_min != vz0 || n.z_max != vz1) { VkViewport v{ 0, 0, (float)pass_w, (float)pass_h, vz0 = n.z_min, vz1 = n.z_max }; vkCmdSetViewport(cb, 0, 1, &v); }
         if (differs(n.scissor, s.scissor)) vkCmdSetScissor(cb, 0, 1, &n.scissor);
@@ -696,6 +739,8 @@ void vk_init(const InitOptions& o) {
     VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO }; da.descriptorPool = pool; da.descriptorSetCount = 1; da.pSetLayouts = &set_state; VKC(vkAllocateDescriptorSets(vk.dev, &da, &state_set));
     VkDescriptorBufferInfo bi[3] = { { vmem.b, 0, MIRROR_SIZE + VRING_SIZE }, { ring.b, 0, 16384 }, { ring.b, 0, 16384 } }; VkWriteDescriptorSet w[3]; for (u32 i = 0; i < 3; i++) { w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[i].dstSet = state_set; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i]; } vkUpdateDescriptorSets(vk.dev, 3, w, 0, nullptr);
     if(k2vr::enabled && !k2vr::start(queue_lock))kz_log("K2VR: session unavailable, desktop only");
+    pairedViews=k2vr::paired();
+    if(pairedViews)kz_log("K2VR: paired Vulkan passes enabled");
     quit = false; recorder = std::thread(recorder_main); batch_open();
 }
 void vk_shutdown() {

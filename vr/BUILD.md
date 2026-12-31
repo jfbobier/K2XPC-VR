@@ -50,6 +50,9 @@ The launcher build invokes the Windows Framework compiler and runs a save and re
 
 - The launcher passes `-Aim Right`, `-Aim Left` or `-Aim Head` to the PowerShell script. The runtime reads `KZ_VR_AIM` (1, 2 or 0). When a hand is available, the game receives its aim orientation. The renderer removes the hand offset from the view and places the green marker in the projection. Dropped tracking falls back to the headset.
 
-- The Windows Vulkan runtime uses the OpenXR graphics adapter and serializes game and compositor queue access. It alternates the camera offset, associates each rendered frame with its source pose and eye, and holds the previous image for the other eye. Mono and scoped frames supply both images.
+- The Windows Vulkan runtime uses the OpenXR graphics adapter and serializes game and compositor queue access. Alternating stereo associates each rendered frame with its source pose and eye, retaining the previous image for the opposite eye. Mono and sighted views supply a single image to both eyes.
+- With `-Simultaneous` (`K2VR_PAIR=1`), Vulkan records each applicable render pass for two framebuffers. The second pass reuses the same game tick and geometry with separate writable targets, texture bindings and a second vertex uniform offset. Occlusion queries run once. Non-point world draws receive opposite clip-space shifts before perspective division. The post-processing path uses per-eye images at a minimum scale of 2. OpenXR receives two views from the same pose. `K2VR_AUTO_IPD` enables the runtime IPD in this mode unless the player supplies `-IPD`.
+- The launcher verifies saved profiles for both games, stereo mode changes, custom caps and migration of the old `Extra=1` Mono setting. The K3 full-width option retains its prior meaning.
+
 - Only the runtime requires OpenXR. Each player builds the game module locally using the original SDK. The release packager does not include generated modules, shaders from a player's game or save data.
 - The simulator patch adds timed thumbstick commands and releases a preview swapchain reference on teardown. Its MIT license accompanies the binary.

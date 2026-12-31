@@ -110,7 +110,7 @@ endif()
 file(STRINGS runtime/game/exe_exports.txt KZ_EXE_EXPORTS REGEX "^[^#]")
 list(TRANSFORM KZ_EXE_EXPORTS PREPEND /EXPORT:)
 set(KZ_ICF -OPT:ICF CACHE STRING "identical code folding; -OPT:NOICF keeps every function apart, for exact names in profiles (tools/bench/prof.py)")
-target_link_options(kz2 PRIVATE -STACK:16777216 -DEBUG -OPT:REF ${KZ_ICF} /DELAYLOAD:k2xpc_game.dll ${KZ_EXE_EXPORTS}) # the PDB names functions in profiles
+target_link_options(kz2 PRIVATE /PDBALTPATH:%_PDB% -STACK:16777216 -DEBUG -OPT:REF ${KZ_ICF} /DELAYLOAD:k2xpc_game.dll ${KZ_EXE_EXPORTS}) # the PDB names functions in profiles
 
 # The game module, next to the exe. Linked against the exe only: no C library, no entry point.
 add_library(k2xpc_game SHARED runtime/game/fltused.cpp)

@@ -177,7 +177,14 @@ static void pass_begin(const Targets& t) {
     if (Surface* s = t.depth) { // once shaders have read the depth, it stays readable until a draw changes it
         pass.read_only = !t.writes_depth && s->native->layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
         image_use(s->native, pass.read_only ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, true); v[n++] = image_view(s->native, VK_IMAGE_VIEW_TYPE_2D, s->native->fmt, s->native->aspect, SW_ID, 0, 1); pass_key.depth = (u16)(s->native->fmt | (pass.read_only ? DEPTH_READ_ONLY : 0) | (s->native->general ? DEPTH_GENERAL : 0)); }
-    VkRenderPass rp = render_pass(pass_key); cur->cmds.push_back({ Cmd::PASS, (u32)cur->passes.size() }); cur->passes.push_back({ rp, framebuffer(rp, v, n, w, h), w, h, t.color[0] ? t.color[0]->ea : 0, t.depth ? t.depth->ea : 0, n - (t.depth ? 1u : 0u) }); in_pass = true; frame_stats.passes++;
+    VkRenderPass rp = render_pass(pass_key); cur->cmds.push_back({ Cmd::PASS, (u32)cur->passes.size() }); cur->passes.push_back({ rp, framebuffer(rp, v, n, w, h), w, h, t.color[0] ? t.color[0]->ea : 0, t.depth ? t.depth->ea : 0, n - (t.depth ? 1u : 0u) });
+    if (pairedViews && n) {
+        VkImageView other[5]{};
+        bool complete=true;
+        for(u32 j=0;j<n;j++){other[j]=pairedView(v[j]);complete&=other[j]!=v[j];}
+        if(complete)cur->passes.back().other=framebuffer(rp,other,n,w,h);
+    }
+    in_pass = true; frame_stats.passes++;
     if (predicate >= 0) cmd_fn([at = (VkDeviceSize)predicate](VkCommandBuffer cb) { VkConditionalRenderingBeginInfoEXT b{ VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT }; b.buffer = predicates.b; b.offset = at; vk.BeginConditional(cb, &b); });
 }
 static u32 write_mask(int slot);
@@ -497,7 +504,7 @@ static void draw_now() {
         static_assert(sizeof a == 4); memcpy(k.attr[n], &a, 4);
     }
     for (u32 b = 0; b < nbl; b++) vbytes += bl[b].e - bl[b].s + 8192; vbytes += (u64)imm * 256 + inline_words.size() * 4 + 16 * 16;
-    ring_room(vbytes + (u64)ix.count * 4 + 65536, vbytes);
+    ring_room(vbytes + (u64)ix.count * 4 + (pairedViews?81920:65536), vbytes);
 
     for (u32 b = 0; b < nbl; b++) { // after this, off is the place of address 0 of the block in vertex memory, modulo 2^32
         u32 s = bl[b].s, n = bl[b].e - bl[b].s; guest_read(s, n);
@@ -508,11 +515,12 @@ static void draw_now() {
     u32 imm_off = 0; if (imm) { RingPtr r = vring_alloc(imm * 256, 0); memcpy(r.p, immediate.data(), (size_t)imm * 256); imm_off = r.off; } else if (use_inline) { RingPtr r = vring_alloc((u32)inline_words.size() * 4, 0); memcpy(r.p, inline_words.data(), inline_words.size() * 4); imm_off = r.off; }
 
     // ASPECT RATIO (flat_draw above)
-    float page_x = 1, page_y = 1; static const bool flat_log = getenv("KZ_FLAT_LOG") != nullptr;
-    if (const float shape = res_shape(); (shape != 1 || flat_log) && !t.own && t.w == 1280 && t.h == 720) {
+    bool pageFlat = false; float page_x = 1, page_y = 1; static const bool flat_log = getenv("KZ_FLAT_LOG") != nullptr;
+    if (const float shape = res_shape(); (shape != 1 || flat_log || pairedViews) && !t.own && t.w == 1280 && t.h == 720) {
         const u32 f0 = R(VTXFMT); const bool known = !imm && !use_inline && (f0 & 15) == VT_F && (f0 >> 4 & 15) >= 3; const Flat f = flat_draw(t, vi, ix, known ? guest(start[0]) : nullptr, f0 >> 8 & 255);
+        pageFlat = f.flat;
         if (flat_log && !f.flat) for (u16 c : vi.consts) if (c < 508 && std::fabs(consts[c][0] - .0015625f) < 1e-6f && std::fabs(consts[c + 1][1] + .00277778f) < 1e-6f) { static std::set<u64> had; if (had.insert(vprog->hash ^ c).second) kz_log("flat: NOT MOVED though its matrix (c[%u]) is the page's: draw %llu, vp %016llX fp %016llX, depth %d", c, (unsigned long long)frame_stats.draws, vprog->hash, fprog->hash, t.depth != nullptr); }
-        if (f.flat) {
+        if (f.flat && (shape!=1 || flat_log)) {
             const bool wide = f.x0 <= -.93f && f.x1 >= .93f, high = f.y0 <= -.93f && f.y1 >= .93f, larger = f.x1 - f.x0 > 2.1f && f.y1 - f.y0 > 2.1f; /* the pages sway by a few hundredths */ bool drawn = false; for (u32 m = fi.tex_mask; m; m &= m - 1) drawn |= units[__builtin_ctz(m)].drawn;
             // What stays: whole layers, the post effects; fades and bars without a picture; what is larger than the page, the drifting backdrop of the menus and the grain over it. A picture as large as the page is a film: black beside it.
             const u32 size0 = fi.tex_mask ? units[__builtin_ctz(fi.tex_mask)].r[6] : 0; const bool film = wide && high && !larger && !drawn && size0 >> 16 >= 640 && (size0 & 65535) >= 360;
@@ -588,6 +596,30 @@ static void draw_now() {
     if (range.second && total_draws + frame_stats.draws >= range.first && total_draws + frame_stats.draws <= range.second) for (u32 m = fi.tex_mask; m; m &= m - 1) { const u32 n = __builtin_ctz(m); const Unit& u = units[n]; // and what each unit reads
         kz_log("  unit %u: %08X format %02X %ux%u remap %08X filter %08X, kind %02X, image %ux%u x%u fmt %d", n, u.r[0], u.r[1] >> 8 & 0xFF, u.r[6] >> 16, u.r[6] & 0xFFFF, u.r[4], u.r[5], u.kind, u.image ? u.image->w : 0, u.image ? u.image->h : 0, u.image ? u.image->samples : 0, u.image ? (int)u.image->fmt : 0); }
     dc.pipe = pipeline_get(k); dc.tex = texture_set(tb, fi.tex_mask); dc.vs_off = vu.off; dc.fs_off = fu.off; dc.count = ix.count; dc.index = ix.bytes; dc.index_off = ix.off; dc.first = ix.bytes ? 0 : ix.lo;
+    if(pairedViews){
+        TexBind r[16]{};
+        bool changed=false;
+        for(u32 m=fi.tex_mask;m;m&=m-1){
+            unsigned u=__builtin_ctz(m);
+            r[u]=tb[u];r[u].view=pairedView(tb[u].view);
+            changed|=r[u].view!=tb[u].view;
+        }
+        dc.otherTex=changed?texture_set(r,fi.tex_mask):dc.tex;
+        dc.otherVS=vu.off;
+        if(!k.points){
+            // Non-point draws have an unused point-size lane. Shift final
+            // clip x before division by w, keeping flat HUD passes centered.
+            const bool world=t.depth && !t.own && !pageFlat &&
+                t.w==1280 && t.h==720;
+            const float shift=world?k2vr::clipShift():0.f;
+            memcpy(vu.p+12,&shift,4);
+            if(shift!=0){
+                auto vr=ring_alloc(vec4s*16,(u32)vk.props.limits.minUniformBufferOffsetAlignment);
+                memcpy(vr.p,vu.p,vec4s*16);float off=-shift;
+                memcpy(vr.p+12,&off,4);dc.otherVS=vr.off;
+            }
+        }
+    }
     if (cur->query_count >= QUERIES_PER_BATCH) kz_fatal(nullptr, "gpu: more than %u pixel counts in one batch", QUERIES_PER_BATCH);
     pass_begin(t); count_pixels(); cur->cmds.push_back({ Cmd::DRAW, (u32)cur->draws.size() }); cur->draws.push_back(dc); pass_drawn(t, slots, z_write || (st_test && (s.st_write_mask[0] | s.st_write_mask[1])), s.scissor, !z_write); lap(5);
     // The GPU works on a frame while the rest of it is still being read: the engine's post effects wait for its first pictures.
@@ -839,7 +871,10 @@ static Options wanted_options() {
     const VkPhysicalDeviceLimits& l = vk.props.limits; const u32 can = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts & l.framebufferStencilSampleCounts & l.sampledImageColorSampleCounts & l.sampledImageDepthSampleCounts & l.sampledImageStencilSampleCounts;
     for (u32 n = m; n > 2; n /= 2) if (can & n && vk.feat.sampleRateShading) { o.n = n; break; }
     o.n = m == 1 ? 1 : depth_safe(o.n);
-    if (ph) o.scale = std::max(1u, std::min(ph, height) / 360); else if (res_shape() != 1) o.scale = 2; /* ORIGINAL: with another shape than 16:9 the console's pictures are too coarse to keep a glow round (docs/POST.md) */ return o; // never larger than the picture itself
+    if (ph) o.scale = std::max(1u, std::min(ph, height) / 360); else if (res_shape() != 1) o.scale = 2; /* ORIGINAL: with another shape than 16:9 the console's pictures are too coarse to keep a glow round (docs/POST.md) */
+    // Simultaneous stereo needs separate per-eye images for post-processing.
+    if (pairedViews) o.scale = std::max(2u, o.scale);
+    return o;
 }
 static Options now_options() { return { ms_n, ms_resolve, post_scale, post_off, shadow_scale, sun_soft }; }
 static bool options_differ() { return !(wanted_options() == now_options()); }

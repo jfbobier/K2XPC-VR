@@ -4,7 +4,7 @@ This Windows x64 mod adds seated OpenXR support to [K2XPC 1.1.9](https://github.
 
 ## Install
 
-Extract **K2XPC-1.1.9-vr.1-win64.zip** into your existing game folder. The following paths should exist alongside each other. Keep all other disc and update files in place, including movies and any installed DLC.
+Extract **K2XPC-1.1.9-vr.2-win64.zip** into your existing game folder. The following paths should exist alongside each other. Keep all other disc and update files in place, including movies and any installed DLC.
 
 ```text
 Killzone VR Settings.exe
@@ -17,13 +17,23 @@ UPDATE AND GAME DATA HERE/
   BCUS98116/USRDIR/added_data_ps3.psarc
 ```
 
-Open **Killzone VR Settings.exe**. Allow several minutes on first launch for the local game build and shaders. Check `K2VR/Local/build.log` if preparation fails. The original flat launcher, game files and saves stay separate. The console menu keys and app presets correspond as follows.
+Open **Killzone VR Settings.exe**. Allow several minutes on first launch for the local game build and shaders. Check `K2VR/Local/build.log` if preparation fails. The original flat launcher, game files and saves stay separate. To upgrade, close the game and settings app, back up `K2VR\Local` and extract the new ZIP over the previous installation. Keep your local game module, profile and settings. The trial launcher is no longer needed.
 
-| Key | Mode | Requested settings |
-| --- | --- | --- |
-| 1 | Simulator | 960 x 540 per eye, up to 60 game frames/s, 90 Hz simulator preview |
-| 2 | Headset | 2560 x 1440 per eye, up to 180 game frames/s |
-| 3 | RTX 5090 | 3840 x 2160 per eye, up to 200 game frames/s |
+## Choose the stereo mode
+
+Open **Killzone VR Settings.exe** from this Killzone 2 installation. Use the menu below the aiming buttons, then press **Play**. **Save** remembers the choice for next time. Choose **Defaults** to return to alternating stereo. Older launcher copies in other game folders may only offer Mono and Alternating.
+
+- **Alternating stereo** is the default. The game renders one eye per frame. Each eye gets half the game frame rate. The views are separated by one game frame, which can be noticeable during fast movement.
+- **Simultaneous stereo** is experimental. Separate Vulkan passes render both eyes from a single game update. At 100 game FPS, each eye can receive 100 new images per second. This costs more graphics memory and more GPU work per frame. If performance drops, lower the resolution or switch back to Alternating.
+- **Mono view** sends the same fresh image to both eyes. Try it if stereo feels uncomfortable.
+
+| Profile | Resolution per eye | Alternating or Mono cap | Simultaneous cap |
+| --- | --- | ---: | ---: |
+| Simulator | 960 × 540 | 60 FPS | 60 FPS |
+| OpenXR headset | 2560 × 1440 | 180 FPS | 90 FPS |
+| RTX 5090 headset | 3840 × 2160 | 200 FPS | 100 FPS |
+
+These are requested limits. Changing stereo mode updates the cap if it still matches the profile’s preset. Other FPS choices stay in place. The simulator preview targets 90 Hz independently of the game.
 
 The headset modes use your active Windows OpenXR runtime. Connect your headset and controllers first. For Vision Pro you need a working PC VR streaming connection to a Windows OpenXR runtime with Vulkan support. This package runs on the PC. It does not install headset software or change the global runtime.
 
@@ -49,11 +59,13 @@ In the simulator, enter gameplay, open PowerShell in `K2VR` and run the followin
 
 ## What the headset sees
 
-On foot, the game renders the left and right cameras on successive frames, with a default separation of 64 mm. The OpenXR compositor receives both images and their individual orientations. At a steady 100 game frames/s each eye gets around 50 new views/s. Getting 100 new views per eye requires 200 game frames/s. The preset requests that rate. Actual performance and target headset behavior still need hardware testing.
+In Simultaneous mode the runtime uses the distance between the two OpenXR eye positions (IPD) when it is valid and between 40 and 80 mm. The fallback is 64 mm. You can override this with `-IPD`. Alternating mode keeps its original 64 mm default.
+
+Simultaneous stereo estimates the eye offset in the vertex shader and limits separation on very close objects. Both eyes share the game’s visibility decisions. The HUD, shadows, particles and other effects can have depth errors, especially near the edges of the view.
 
 Turn your head to look around. The right stick turns your character. F7 or clicking both XR sticks together resets the head tracking reference. The game controls pitch limits. Head movement does not move you around the room.
 
-Menus, movies and scripted views without player control use a floating screen. Aiming through the optic gives both eyes the same centered image to align the reticle. Head tracking remains active. Lowering the weapon restores stereo. Fast motion can show differences between the two eyes. Vehicles and scripted camera changes may stay on the screen. The preview window uses the simulator's own layout and can compress the menu image.
+Menus, movies and scripted views without player control use a floating screen. Aiming through the optic gives both eyes the same centered image to align the reticle. Head tracking remains active. Lowering the weapon restores stereo. Vehicles and scripted camera changes may stay on the screen. The preview window uses the simulator's own layout and can compress the menu image.
 
 ## Controls
 
@@ -80,11 +92,13 @@ From a command prompt in the game folder, you can use the launcher without the m
 ```bat
 "Play Killzone 2 VR.cmd" -Mode Simulator
 "Play Killzone 2 VR.cmd" -Mode Headset -Height 1080 -EyeWidth 1920 -Rate 120
-"Play Killzone 2 VR.cmd" -Mode 5090 -Rate 100
+"Play Killzone 2 VR.cmd" -Mode 5090 -Simultaneous -Aim Right
+"Play Killzone 2 VR.cmd" -Mode Simulator -Simultaneous -IPD 55 -Aim Left
 "Play Killzone 2 VR.cmd" -Mode Headset -Mono
 ```
 
-- `-Mono` sends the same fresh head-aimed view to both eyes every frame. Try this first if fast motion is uncomfortable or game performance is low.
+- `-Simultaneous` enables both eyes per game frame. It cannot be combined with `-Mono`, `-Cinema` or `-IPD 0`. The command menu defaults to alternating stereo and head aim, independent of the settings app.
+- `-Mono` sends the same fresh view to both eyes every frame. Try this first if fast motion is uncomfortable or game performance is low.
 - `-IPD 55` changes the virtual camera separation in mm. Use `-SwapEyes` only if depth appears reversed.
 - `-Cinema` keeps the game on the floating screen. `-Mute` disables game sound.
 - `-Rebuild` rebuilds the game module from your local copy. Add `-SetupOnly` to stop after preparation.
@@ -105,4 +119,4 @@ Keep the launcher and K2VR folder next to the original UPDATE AND GAME DATA HERE
 
 Your VR profile is in `K2VR\Local\userdata`. The simulator and test profile have their own folders. Back up your profile before removing the mod. To uninstall, close the game and remove only the two settings app files, the VR command file and the K2VR folder.
 
-Check `K2VR\Local\play.log` for the OpenXR session, game and compositor rates. A focused session reports state 5. On foot, look for `projection` with `stereo=1` and both L and R counts increasing. If the log reports desktop fallback, check your active runtime, GPU selection and headset connection. OpenXR support was tested using the bundled simulator. A physical headset, motion controllers and the RTX 5090 target remain unverified.
+Check `K2VR\Local\play.log` for the OpenXR session, game and compositor rates. A focused session reports state 5. On foot, look for `projection` with `stereo=1` and both L and R counts increasing. Simultaneous mode logs `paired Vulkan passes enabled` and `eye=3` with matching L and R counts. Alternating mode uses `eye=0` and `eye=1`. Sights and Mono use `eye=2`. If the log reports desktop fallback, check your active runtime, GPU selection and headset connection. OpenXR support was tested using the bundled simulator. A physical headset, motion controllers and the RTX 5090 target remain unverified.

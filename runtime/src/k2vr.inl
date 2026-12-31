@@ -21,6 +21,8 @@ Look consume(bool, bool){return {};}
 Look predict(){return {};}
 bool pad(PadState&){return false;}
 void center(){}
+bool paired(){return false;}
+float clipShift(){return 0;}
 Look cameraOffset(){return {};}
 void markAim(float,float,float,float,float,float){}
 float camera(float,float,float,bool){return 0;}
@@ -202,6 +204,11 @@ static unsigned serial, nextEye;
 static std::deque<std::pair<unsigned,Frame>> queued;
 static thread_local Frame current;
 static int separation=64;
+static bool pairMode=false,autoIpd=false;
+static std::atomic<float> usedIPD{64.f};
+static std::atomic<float> shift{};
+bool paired(){return pairMode && ready;}
+float clipShift(){return shift.load(std::memory_order_relaxed);}
 static bool mono=false;
 float camera(float rx,float ry,float rz,bool sight) {
     if(!ready || cinema)return 0;
@@ -218,9 +225,14 @@ float camera(float rx,float ry,float rz,bool sight) {
     // the lowering animation to clear the optic before restoring separation.
     static uint64_t clearSightAt=0;
     if(sight)clearSightAt=t+160;
-    int side=mono||t<clearSightAt ? 2 : int(nextEye);
+    const int side = mono || t < clearSightAt ? 2 : pairMode ? 3 : int(nextEye);
+    const float halfIPD = usedIPD.load(std::memory_order_relaxed) * .0005f;
+    // Simultaneous stereo keeps the game camera centered. The vertex
+    // shader applies opposite horizontal offsets using this projection.
+    if (pairMode) shift.store(side == 3 ? halfIPD / tanf(fov / (2 * DEG)) : 0.f,
+                              std::memory_order_relaxed);
     pending={side,q.x,q.y,q.z,q.w,serial+1};
-    return side==2?0.f:(side?1.f:-1.f)*float(separation)*.0005f;
+    return side >= 2 ? 0.f : side ? halfIPD : -halfIPD;
 }
 void queueFlip(unsigned id){
     if(!ready)return;
@@ -453,6 +465,7 @@ static int cacheSide=-1;
 static bool copyScene(VkCommandBuffer cb,const Present& p){
     if(!ready||!p.src||!p.rect.extent.width||!p.rect.extent.height||p.hdr)return false;
     const auto& r=p.rect;
+    bool both=pairMode && p.vr.eye==3 && p.src->other;
     int side=p.vr.eye;
     if(side==0||side==1)side^=int(seatswap);
     else side=-1;
@@ -467,7 +480,8 @@ static bool copyScene(VkCommandBuffer cb,const Present& p){
         bl.srcOffsets[0]={r.offset.x,r.offset.y,0};
         bl.srcOffsets[1]={r.offset.x+int(r.extent.width),r.offset.y+int(r.extent.height),1};
         bl.dstOffsets[1]={width,height,1};
-        vkCmdBlitImage(cb,p.src->i,SRC,image,DST,1,&bl,VK_FILTER_LINEAR);
+        auto src=(both && (k^int(seatswap)))?p.src->other:p.src;
+        vkCmdBlitImage(cb,src->i,SRC,image,DST,1,&bl,VK_FILTER_LINEAR);
         transition(cb,image,DST,SRC,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
     }
     return true;
@@ -476,15 +490,18 @@ static uint64_t eyeCount[2]{};
 static void publish(const Present& p){
     auto& v=p.vr;
     const bool mode=v.eye>=0;
-    const bool pair=v.eye==0||v.eye==1;
+    const bool both=pairMode && v.eye==3 && p.src->other;
+    const bool pair=both||v.eye==0||v.eye==1;
     XrQuaternionf q{v.x,v.y,v.z,v.w};
-    if(pair){
+    if(both){
+        rendered[0]=rendered[1]=q;++eyeCount[0];++eyeCount[1];
+    }else if(pair){
         int slot=v.eye^int(seatswap);
         if(!stereo)rendered[1-slot]=q;
         rendered[slot]=q;
         eyeCount[slot]++;
     }else rendered[0]=rendered[1]=q;
-    if(mode!=immersive||pair!=stereo||submitted==0||submitted%360==0 || (pair && eyeCount[v.eye]<4))
+    if(mode!=immersive||pair!=stereo||submitted==0||submitted%360==0 || (pair && eyeCount[v.eye==1?1:0]<4))
         kz_log("K2VR: %s source %ux%u flip=%u eye=%d L=%llu R=%llu",
                mode?"projection":"screen",p.rect.extent.width,p.rect.extent.height,v.serial,v.eye,eyeCount[0],eyeCount[1]);
     immersive=mode;stereo=pair;++submitted;
@@ -585,6 +602,14 @@ static bool events(){
     }
     return true;
 }
+// OpenXR view positions are in metres. Keep the fallback until both are valid.
+static float eyeSpacing(const XrView* eyes,XrViewStateFlags flags) {
+    if(!(flags & XR_VIEW_STATE_POSITION_VALID_BIT))return 0;
+    const auto &a=eyes[0].pose.position,&b=eyes[1].pose.position;
+    float dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z;
+    float mm=1000.f*sqrtf(dx*dx+dy*dy+dz*dz);
+    return mm>=40.f && mm<=80.f?mm:0.f;
+}
 static void run(){
     uint64_t report=ms(), start=0, shown=0, unique=0, last=0; Picture picture{};
     while(!quitXR&&events()){
@@ -608,6 +633,15 @@ static void run(){
         bool validViews=XR_SUCCEEDED(xrLocateViews(session,&loc,&vs,2,&count,v))&&count==2&&(vs.viewStateFlags&XR_VIEW_STATE_ORIENTATION_VALID_BIT);
         XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
         bool tracked=XR_SUCCEEDED(xrLocateSpace(view,local,end.displayTime,&head))&&(head.locationFlags&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+        if(validViews && autoIpd){
+            float mm=eyeSpacing(v,vs.viewStateFlags);
+            static bool reported=false;
+            if(mm&&!reported){
+                kz_log("XR optics: runtime eye distance %.2f mm",mm);
+                reported=true;
+            }
+            if(mm)usedIPD.store(mm,std::memory_order_relaxed);
+        }
         if(tracked)updatePose(head.pose.orientation,state==XR_SESSION_STATE_FOCUSED);
         uint64_t gameId;{std::lock_guard g(*queueMutex);gameId=submitted;}
         bool good=true;
@@ -653,8 +687,13 @@ static bool start(std::mutex& m){
     if(!enabled)return false;
     separation=std::clamp(opt("K2VR_IPD",64),0,80);
     mono=separation==0||opt("K2VR_MONO",0)!=0;
-    kz_log("K2VR: camera %s, separation %d mm",mono?"mono":"alternate eyes",separation);
-    queueMutex=&m; fov=float(std::clamp(opt("K2VR_FOV",110),80,135));seatswap=opt("K2VR_SWAP",0)!=0;cinema=opt("K2VR_CINEMA",0)!=0;
+    cinema=opt("K2VR_CINEMA",0)!=0;
+    pairMode=!mono && !cinema && opt("K2VR_PAIR",0)==1;
+    autoIpd=pairMode && opt("K2VR_AUTO_IPD",1)!=0;
+    usedIPD.store(float(separation));
+    kz_log("K2VR: camera %s, %s %d mm",mono?"mono":pairMode?"paired eyes":"alternate eyes",
+           autoIpd?"automatic IPD, fallback":"separation",separation);
+    queueMutex=&m; fov=float(std::clamp(opt("K2VR_FOV",110),80,135));seatswap=opt("K2VR_SWAP",0)!=0;
     XrGraphicsBindingVulkanKHR bind{XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
     bind.instance=vk.inst;bind.physicalDevice=vk.phys;bind.device=vk.dev;bind.queueFamilyIndex=vk.family;
     XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};ci.systemId=systemId;ci.next=&bind;
